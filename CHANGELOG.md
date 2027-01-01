@@ -3,6 +3,11 @@
 All notable changes to Portly are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+- **A force-kill could hit the wrong process** if the one being stopped exited during the wait and macOS gave its pid to a new process. Restart, `portly kill --force` and the "still running" notification now also check the process's start time
+
 ## [0.8.0] - 2026-09-23
 
 ### Added
