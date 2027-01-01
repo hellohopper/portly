@@ -401,8 +401,8 @@ final class PortStore: ObservableObject {
             }
         }
 
-        terminate(native.map(\.pid))
         watchForStalledExit(native)
+        terminate(native.map(\.pid))
 
         guard !containerised.isEmpty else { return }
         Task {
@@ -416,8 +416,8 @@ final class PortStore: ObservableObject {
     /// Kills the process together with its wrapper ancestors (e.g. the `npm run dev`
     /// that spawned the `node` server), outermost first so nothing respawns the leaf.
     func killTree(_ info: PortInfo) {
-        terminate(info.ancestry.reversed().map(\.pid) + [info.pid])
         watchForStalledExit([info])
+        terminate(info.ancestry.reversed().map(\.pid) + [info.pid])
     }
 
     /// SIGKILL, for a process that ignored SIGTERM. Docker rows still go through the
@@ -435,14 +435,16 @@ final class PortStore: ObservableObject {
 
     /// Five seconds after a SIGTERM, anything still alive gets a notification
     /// offering a force kill -- otherwise a wedged server just silently stays put
-    /// and the row keeps reappearing.
+    /// and the row keeps reappearing. Call it before signalling, while each pid still
+    /// belongs to the process being stopped.
     private func watchForStalledExit(_ infos: [PortInfo]) {
         let byPid = Dictionary(infos.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         guard !byPid.isEmpty else { return }
+        let targets = byPid.keys.map { ProcessTerminator.Target($0) }
         Task {
-            if await ProcessTerminator.waitForExit(Array(byPid.keys), timeout: 5) { return }
-            for (pid, info) in byPid where ProcessTerminator.isAlive(pid) {
-                NotificationManager.notifyKillStalled(info)
+            if await ProcessTerminator.waitForExit(targets, timeout: 5) { return }
+            for target in targets where target.isRunning {
+                if let info = byPid[target.pid] { NotificationManager.notifyKillStalled(info) }
             }
         }
     }

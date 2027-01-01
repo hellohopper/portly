@@ -46,6 +46,23 @@ struct ProcessTerminatorTests {
         #expect(outcome == .survived)
     }
 
+    /// Same pid, different start time: what a reused pid looks like after the wait.
+    @Test func aProcessThatInheritedThePidIsNeverSignalled() async throws {
+        let pid = try spawn("exec sleep 30")
+        defer { kill(pid, SIGKILL) }
+        let start = try #require(ProcessTerminator.startTime(of: pid))
+        let exited = ProcessTerminator.Target(pid: pid, wasAlive: true, startTime: start - 60)
+        #expect(!exited.isRunning)
+        #expect(await ProcessTerminator.terminate([exited], grace: 0.2, escalate: true) == .terminated)
+        // Exits at once if a signal did get through.
+        #expect(await !ProcessTerminator.waitForExit([pid], timeout: 0.3))
+        #expect(ProcessTerminator.Target(pid).isRunning)
+    }
+
+    @Test func aPidThatWasAlreadyFreeIsNotATarget() {
+        #expect(!ProcessTerminator.Target(999_999).isRunning)
+    }
+
     @Test func nonexistentPidsAreNotAlive() {
         #expect(!ProcessTerminator.isAlive(999_999))
     }

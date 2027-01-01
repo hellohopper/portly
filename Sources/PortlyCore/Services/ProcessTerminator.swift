@@ -42,15 +42,52 @@ public enum ProcessTerminator {
         return abs(current - startTime) < 0.001
     }
 
+    /// One specific process, identified when the value is created. macOS can give a
+    /// pid to a new process as soon as the old one exits, so after waiting on a pid
+    /// "something is alive there" doesn't mean it's still the process we meant.
+    public struct Target: Sendable {
+        public let pid: Int32
+        let wasAlive: Bool
+        /// Nil for a process we can't inspect (another user's).
+        let startTime: TimeInterval?
+
+        public init(_ pid: Int32) {
+            self.init(pid: pid, wasAlive: isAlive(pid), startTime: ProcessTerminator.startTime(of: pid))
+        }
+
+        init(pid: Int32, wasAlive: Bool, startTime: TimeInterval?) {
+            self.pid = pid
+            self.wasAlive = wasAlive
+            self.startTime = startTime
+        }
+
+        /// False once the process has exited, even if its pid now belongs to another.
+        public var isRunning: Bool {
+            guard wasAlive, isAlive(pid) else { return false }
+            // A process in the middle of exiting can't be inspected either, and may not
+            // have let go of its port yet, so "unreadable" still counts as running.
+            guard let startTime, let current = ProcessTerminator.startTime(of: pid) else { return true }
+            return abs(current - startTime) < 0.001
+        }
+    }
+
     /// Polls until every pid has exited or `timeout` passes. True when all are gone.
     public static func waitForExit(
         _ pids: [Int32],
         timeout: TimeInterval,
         pollInterval: TimeInterval = 0.05
     ) async -> Bool {
+        await waitForExit(pids.map { Target($0) }, timeout: timeout, pollInterval: pollInterval)
+    }
+
+    public static func waitForExit(
+        _ targets: [Target],
+        timeout: TimeInterval,
+        pollInterval: TimeInterval = 0.05
+    ) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while true {
-            if !pids.contains(where: isAlive) { return true }
+            if !targets.contains(where: \.isRunning) { return true }
             if Date() >= deadline { return false }
             try? await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
         }
@@ -71,14 +108,18 @@ public enum ProcessTerminator {
         grace: TimeInterval = 5,
         escalate: Bool = true
     ) async -> Outcome {
-        let targets = Array(Set(pids))
-        guard !targets.isEmpty else { return .terminated }
-        for pid in targets { kill(pid, SIGTERM) }
+        await terminate(Set(pids).map { Target($0) }, grace: grace, escalate: escalate)
+    }
+
+    static func terminate(_ targets: [Target], grace: TimeInterval, escalate: Bool) async -> Outcome {
+        for target in targets where target.isRunning { kill(target.pid, SIGTERM) }
         if await waitForExit(targets, timeout: grace) { return .terminated }
         guard escalate else { return .survived }
 
-        let stubborn = targets.filter(isAlive)
-        for pid in stubborn { kill(pid, SIGKILL) }
+        // Checked again right before the signal: SIGKILL gives no chance to clean up,
+        // so it must never reach a process that merely inherited the pid.
+        let stubborn = targets.filter(\.isRunning)
+        for target in stubborn where target.isRunning { kill(target.pid, SIGKILL) }
         return await waitForExit(stubborn, timeout: 2) ? .killed : .survived
     }
 
